@@ -3,8 +3,9 @@
 //
 // Data requests under /data/ are deliberately not cached here. A cached answer would look
 // like a healthy source. The app keeps its own last-known-good copy and says how old it is.
-const CACHE = 'er-board-shell-v1';
+const CACHE = 'er-board-shell-v2';
 const SHELL = ['./', 'index.html', 'wall.css', 'detail.html', 'detail.css',
+  'admin.html', 'admin.css', 'src/admin.js', 'src/admin-edits.js',
   'src/wall.js', 'src/wall-format.js', 'src/app.js', 'src/live.js', 'src/normalize.js', 'src/ingest.js', 'src/feed.js'];
 
 self.addEventListener('install', (event) => {

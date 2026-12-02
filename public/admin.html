@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ER Status Board · Admin</title>
+  <link rel="stylesheet" href="detail.css">
+  <link rel="stylesheet" href="admin.css">
+</head>
+<body class="admin">
+  <header class="top">
+    <div>
+      <h1 id="facility">ER Status Board · Admin</h1>
+      <p class="sub" id="clock">Loading…</p>
+    </div>
+    <nav class="links">
+      <a class="viewlink" href="./">Wall view</a>
+      <a class="viewlink" href="detail.html">Detail view</a>
+    </nav>
+  </header>
+  <div id="notice" class="banner" role="status" hidden></div>
+
+  <main id="app" hidden>
+    <aside class="list-pane" aria-label="Patients">
+      <input id="search" type="search" placeholder="Search name, ID or bed" aria-label="Search patients">
+      <div id="list" class="plist" role="listbox" aria-label="Patient list"></div>
+    </aside>
+    <section id="detail" class="detail-pane" aria-live="polite"></section>
+  </main>
+
+  <div id="fatal" class="fatal" role="alert" hidden></div>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script type="module" src="src/admin.js"></script>
+</body>
+</html>

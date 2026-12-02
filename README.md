@@ -11,26 +11,30 @@ There are no runtime dependencies, no framework and no build step. It is plain H
 You need Node 18 or newer.
 
 ```sh
-npm start          # serves ./public at http://localhost:8000
+npm start          # runs the board at http://localhost:8000, including the admin page
 npm start -- 3000  # or pick a port
-npm test           # runs the normalization and ingest tests
+npm test           # runs the unit tests
 npm run simulate   # plays a scripted "system coming back online" feed into the board
 ```
 
-No `npm install` is needed. If you do not have Node, any static file server works, for example `python3 -m http.server 8000 --directory public`. Opening `index.html` straight from disk will not work because browsers block module and JSON loading over `file://`.
+No `npm install` is needed. The wall and detail views also work from any static file server, for example `python3 -m http.server 8000 --directory public`. Saving changes on the admin page needs `npm start`, because a static server cannot accept edits.
+
+Set `ADMIN_PIN=1234 npm start` to require a PIN before a change is saved. Saved edits are kept in `var/admin-edits.json` (change the folder with `DATA_DIR`). Delete that file to go back to the original sample. Opening `index.html` straight from disk will not work because browsers block module and JSON loading over `file://`.
 
 ## Deploy on Render
 
-The app is a Render **static site** that publishes the `public/` folder with an empty build command. `render.yaml` describes it, so either:
+`render.yaml` describes a Render **web service** on the free plan that runs `node scripts/serve.js`. In Render choose **New > Blueprint** and point it at this repo, then set `ADMIN_PIN` when asked.
 
-- In Render choose **New > Blueprint** and point it at this repo, or
-- Choose **New > Static Site**, set the publish directory to `public` and leave the build command empty.
+Two things to know about the free plan:
 
-Static sites are on Render's free tier.
+- The service sleeps after a period with no traffic and takes up to a minute to wake.
+- Its disk is not kept across restarts or deploys, so saved admin edits are lost then. For real use, attach a persistent disk and point `DATA_DIR` at it, or store the edit log in a database.
+
+The wall and detail views can still be hosted as a static site (publish `public/`, empty build command). The admin page then opens read-only.
 
 ## What the board shows
 
-There are two pages.
+There are three pages.
 
 **Wall view (`/`)** is the default. It is built for a screen on the wall that staff read from across the room, so it fits on one screen with no scrolling or clicking, uses large high-contrast type on a dark background, and scales with the display (1080p or 4K).
 
@@ -43,6 +47,17 @@ There are two pages.
 - The page picks up new data within 15 seconds (see Live data below) and rotates pages automatically if a list does not fit.
 
 **Detail view (`/detail.html`)** is for the desk. It has the full sortable and searchable patient table with vitals, the Beds and Staff views, and the Data issues list with every flag and the raw record.
+
+**Admin view (`/admin.html`)** is for an iPad at the desk or on the floor. Large touch targets, two panes in landscape and one at a time in portrait.
+
+- Pick a patient from the priority-sorted list to see the full record: vitals, why the patient is sorted where they are, every data flag, and the changes already made here.
+- Change the **status**, move the patient to another **bed** (each bed shows how many patients are already recorded there, and open ones are marked), set the **triage level**, or **discharge**.
+- Changes are staged first and saved with one tap. The bar at the bottom spells out the change and warns about a bed that is already occupied, a lowered triage level, or a discharge with critical vitals on record.
+- Vitals and identity fields (name, age, ID) are read-only. A record with no ID, or one that shares both ID and name with another, cannot be edited because the change could land on the wrong patient.
+
+How a change is saved: the page sends it to the server as ordinary update messages (the format under Live data). The server checks them against a short allow-list, stamps them with an ID and the time entered, appends them to an edit log, and serves that log as part of `data/updates.json`. Every open board picks the change up on its next check, and it goes through the same merge and flagging rules as any other update. The original snapshot is never rewritten, so the log is also the audit trail. Moving a patient also updates the room list, so a fixed double booking clears its flags.
+
+Changes are stamped with the board's data clock, not the wall clock. The sample is a frozen snapshot from July, so a real timestamp would make every wait time jump by months. With a live feed this should switch to the real time.
 
 ## Live data
 
@@ -141,21 +156,29 @@ public/               everything that is deployed
   detail.html         detail view
   detail.css
   src/app.js          detail rendering and filters
-  sw.js               service worker that keeps both pages available offline
+  admin.html          admin view
+  admin.css
+  src/admin.js        admin rendering and saving
+  src/admin-edits.js  turns a staged change into update messages (pure, unit tested)
+  sw.js               service worker that keeps the pages available offline
   src/normalize.js    data cleaning and flagging, shared by both views (pure, unit tested)
   src/ingest.js       snapshot and update store, merge rules (pure, unit tested)
   src/feed.js         polling with backoff and timeout, source health, demo player
   src/live.js         wiring shared by both views: sources, saved copy, demo mode
   data/               the snapshot, the update feed file and the demo script
-scripts/serve.js      zero-dependency local static server
+scripts/serve.js      zero-dependency server: static files plus the admin API
+scripts/admin-feed.js validation and edit log for admin changes (pure, unit tested)
 scripts/simulate.js   releases the demo script into the update feed file
 test/                 node:test suite, run against the real snapshot
-render.yaml           Render static site blueprint
+render.yaml           Render web service blueprint
 ```
 
 ## Known limits and next steps
 
-- There is no server. Updates are pulled by polling, the last-known-good copy lives in each browser rather than centrally, and two screens can differ for up to one polling interval. A small backend (or a Render web service) would add push updates, one shared cache and an audit trail.
+- The server only stores admin edits. Updates are still pulled by polling, the last-known-good copy lives in each browser rather than centrally, and two screens can differ for up to one polling interval. Push updates and one shared cache are the next step.
+- The admin page is protected by one shared PIN at most. There are no user accounts, so the edit log records what changed and when, but not who. Real use needs sign-in and roles.
+- Two people editing the same patient at once do not see each other's staged change. The later save wins for the fields it carries.
+- An admin edit cannot be undone except by making another edit, and a board that has already applied an edit keeps it until the next full snapshot.
 - The saved copy is patient data stored in the browser of whichever device opened the board. That needs a policy decision before real data is used (shared workstations, clearing on logout).
 - A reading with no ID match, a shared ID or a missing timestamp is flagged rather than resolved. The real fix is a stable patient identifier from the source system.
 - For the full list of steps to production with effort estimates, see `docs/production-readiness-roadmap.md`.
