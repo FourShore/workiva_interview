@@ -181,6 +181,7 @@ render.yaml           Render web service blueprint
 - An admin edit cannot be undone except by making another edit, and a board that has already applied an edit keeps it until the next full snapshot.
 - The saved copy is patient data stored in the browser of whichever device opened the board. That needs a policy decision before real data is used (shared workstations, clearing on logout).
 - A reading with no ID match, a shared ID or a missing timestamp is flagged rather than resolved. The real fix is a stable patient identifier from the source system.
+- For the full list of steps to production with effort estimates, see `docs/production-readiness-roadmap.md`.
 - The feed format here is a proposal. The real source system will dictate its own, and an adapter would map it onto these messages.
 - Alert thresholds are adult values. Children only skip the heart-rate "watch" band. Age-banded ranges need clinical input.
 - Whether a hallway location can hold several patients, and what "waiting for bed" means for a patient who has a bed, are open questions for clinical staff. Both are flagged at a lower severity for now.
