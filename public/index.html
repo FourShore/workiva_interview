@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ER Status Board</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="top">
+    <div>
+      <h1 id="facility">ER Status Board</h1>
+      <p class="sub" id="clock">Loading snapshot…</p>
+    </div>
+    <div class="legend" aria-label="Legend">
+      <span class="chip flag-error">⛔ Data error</span>
+      <span class="chip flag-warn">⚠ Data warning</span>
+      <span class="vital critical">Critical vital</span>
+      <span class="vital watch">Watch</span>
+    </div>
+  </header>
+
+  <div id="banner" class="banner" role="status" hidden></div>
+  <main id="app" hidden>
+    <section class="tiles" id="tiles" aria-label="Summary"></section>
+
+    <nav class="tabs" id="tabs" role="tablist" aria-label="Views"></nav>
+
+    <section id="view-patients" class="view" role="tabpanel">
+      <div class="toolbar">
+        <input id="search" type="search" placeholder="Search name, ID, bed, complaint" aria-label="Search patients">
+        <div class="seg" id="acuity-filter" role="group" aria-label="Filter by priority"></div>
+        <label class="check"><input type="checkbox" id="flagged-only"> Data errors only</label>
+        <label class="sort">Sort
+          <select id="sort">
+            <option value="priority">Priority</option>
+            <option value="wait">Longest wait</option>
+            <option value="vitals">Oldest vitals</option>
+            <option value="bed">Bed</option>
+          </select>
+        </label>
+        <span class="count" id="count" aria-live="polite"></span>
+      </div>
+      <div class="table-wrap">
+        <table class="board">
+          <thead>
+            <tr>
+              <th scope="col">Triage</th>
+              <th scope="col">Patient</th>
+              <th scope="col">Bed</th>
+              <th scope="col">Complaint and status</th>
+              <th scope="col" class="num">HR</th>
+              <th scope="col" class="num">BP</th>
+              <th scope="col" class="num">SpO2</th>
+              <th scope="col" class="num">Temp °F</th>
+              <th scope="col" class="num">Vitals age</th>
+              <th scope="col" class="num">Wait</th>
+              <th scope="col">Data flags</th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="view-beds" class="view" role="tabpanel" hidden></section>
+    <section id="view-staff" class="view" role="tabpanel" hidden></section>
+    <section id="view-issues" class="view" role="tabpanel" hidden></section>
+  </main>
+
+  <div id="fatal" class="fatal" role="alert" hidden></div>
+
+  <footer class="foot">
+    Highlight thresholds are placeholders for this MVP and are not clinical guidance. Always verify at the bedside.
+  </footer>
+  <script type="module" src="src/app.js"></script>
+</body>
+</html>
