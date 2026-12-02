@@ -1,11 +1,13 @@
-# Render blueprint: a static site, no build step.
+# Render blueprint: one small Node web service, no dependencies to install.
+# It serves the pages and accepts edits from the admin page.
 services:
   - type: web
-    name: er-status-board
-    runtime: static
-    buildCommand: ""
-    staticPublishPath: ./public
-    headers:
-      - path: /data/*
-        name: Cache-Control
-        value: no-store
+    name: er-status-board-app
+    runtime: node
+    plan: free
+    buildCommand: "true"
+    startCommand: node scripts/serve.js
+    healthCheckPath: /api/admin
+    envVars:
+      - key: ADMIN_PIN
+        sync: false
