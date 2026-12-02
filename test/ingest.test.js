@@ -153,6 +153,35 @@ test('room and doctor updates are merged by ID', () => {
   assert.equal(model.rooms.length, snapshot.rooms.length);
 });
 
+test('out-of-order room, doctor and system updates are ignored', () => {
+  const store = fresh();
+  ingest(store, [
+    { type: 'room', sent_at: '2026-07-10T10:05:00Z', room: { room_id: 'A7', status: 'occupied', occupied_by: 'P-1043' } },
+    { type: 'room', sent_at: '2026-07-10T10:02:00Z', room: { room_id: 'A7', status: 'available', occupied_by: null } },
+    { type: 'doctor', sent_at: '2026-07-10T10:05:00Z', doctor: { doctor_id: 'D-06', status: 'in surgery' } },
+    { type: 'doctor', sent_at: '2026-07-10T10:02:00Z', doctor: { doctor_id: 'D-06', status: 'on floor' } },
+    { type: 'system', sent_at: '2026-07-10T10:05:00Z', system_status: 'ONLINE' },
+    { type: 'system', sent_at: '2026-07-10T10:02:00Z', system_status: 'OFFLINE - old news' },
+  ]);
+  const model = buildModel(store);
+  assert.equal(model.rooms.find((r) => r.id === 'A7').status, 'occupied');
+  assert.equal(model.doctors.find((d) => d.id === 'D-06').status, 'in surgery');
+  assert.equal(model.systemStatus, 'ONLINE');
+  assert.equal(model.feed.ignored, 3);
+  assert.equal(model.issues.filter((i) => i.code === 'UPDATE_STALE').length, 3);
+});
+
+test('an older update to one room does not block a different room', () => {
+  const store = fresh();
+  ingest(store, [
+    { type: 'room', sent_at: '2026-07-10T10:05:00Z', room: { room_id: 'A7', status: 'available', occupied_by: null } },
+    { type: 'room', sent_at: '2026-07-10T10:02:00Z', room: { room_id: 'A8', status: 'available', occupied_by: null } },
+  ]);
+  const model = buildModel(store);
+  assert.equal(model.rooms.find((r) => r.id === 'A8').status, 'available');
+  assert.equal(model.feed.ignored, 0);
+});
+
 test('re-delivered messages are applied once', () => {
   const store = fresh();
   const msg = { id: 'm-1', ...vitals('P-1044', { hr: 100 }, '2026-07-10T10:00:00Z') };

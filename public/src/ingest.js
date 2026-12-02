@@ -210,6 +210,20 @@ export function materialize(store) {
     return true;
   };
 
+  // Rooms, doctors and the system line follow the same rule as patients: an update that is
+  // older than one already applied to the same record is ignored, whatever order they arrive in.
+  const lastOtherTime = new Map(); // "room:A7" | "doctor:D-06" | "system" -> ms of the newest update applied
+  const outOfOrder = (key, time, label) => {
+    const last = lastOtherTime.get(key);
+    if (time !== null && last !== undefined && time < last) {
+      stats.ignored += 1;
+      note('info', 'UPDATE_STALE', `A ${label} update sent at ${hhmm(time)} arrived after a newer one from ${hhmm(last)} and was not applied.`);
+      return true;
+    }
+    if (time !== null) lastOtherTime.set(key, time);
+    return false;
+  };
+
   for (const { msg, time } of store.deltas) {
     if (time !== null && (clock === null || time > clock)) clock = time;
     const isStale = time !== null && store.baseTime !== null && time < store.baseTime;
@@ -285,10 +299,13 @@ export function materialize(store) {
       continue;
     }
     if (msg.type === 'room') {
+      if (outOfOrder(`room:${isObj(msg.room) ? str(msg.room.room_id) : null}`, time, 'room')) continue;
       if (upsertById('rooms', 'room_id', msg.room, 'room')) stats.applied += 1;
     } else if (msg.type === 'doctor') {
+      if (outOfOrder(`doctor:${isObj(msg.doctor) ? str(msg.doctor.doctor_id) : null}`, time, 'doctor')) continue;
       if (upsertById('doctors', 'doctor_id', msg.doctor, 'doctor')) stats.applied += 1;
     } else if (msg.type === 'system') {
+      if (outOfOrder('system', time, 'system')) continue;
       if (str(msg.system_status)) raw.system_status = str(msg.system_status);
       if (str(msg.facility)) raw.facility = str(msg.facility);
       stats.applied += 1;

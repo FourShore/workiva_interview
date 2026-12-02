@@ -139,6 +139,30 @@ test('server validation rejects anything outside the allowed edits', () => {
   assert.deepEqual(good.message, { type: 'patient', sent_at: t, patient: { patient_id: 'P-1', name: 'A B', bed: null } });
 });
 
+test('server validation refuses loose or future sent_at values', () => {
+  const now = new Date('2026-07-10T10:00:00Z');
+  const edit = (sent_at) => validateMessage({ type: 'patient', sent_at, patient: { patient_id: 'P-1', triage_level: 3 } }, now);
+  // Readable by Date.parse but not by the boards, so they would be applied with no ordering.
+  for (const loose of ['2026-07-10', 'July 10, 2026', '2026-07-10T09:57', '7/10/2026 9:57 AM', '2026-13-40T09:57:00Z']) {
+    assert.equal(edit(loose).ok, false, loose);
+  }
+  assert.equal(edit('2099-01-01T00:00:00Z').ok, false);
+  assert.equal(edit('2026-07-10T10:06:00Z').ok, false);
+  assert.equal(edit('2026-07-10T10:04:00Z').ok, true); // a device clock that runs slightly fast
+  assert.equal(edit('2026-07-10T09:57:00.000Z').ok, true);
+  assert.equal(edit('2026-07-10T11:57:00+02:00').ok, true);
+});
+
+test('an edit stamped far ahead is refused by the edit log, so it cannot move the data clock', () => {
+  const b = board();
+  const before = b.model().referenceAt.getTime();
+  const feed = createAdminFeed({ now: () => new Date('2026-07-10T10:00:00Z') });
+  const result = feed.add({ type: 'patient', sent_at: '2099-01-01T00:00:00Z', patient: { patient_id: 'P-1043', triage_level: 5 } });
+  assert.equal(result.ok, false);
+  assert.equal(feed.list().length, 0);
+  assert.equal(b.model().referenceAt.getTime(), before);
+});
+
 test('edit log stores all or nothing, stamps each entry, and survives a restart', () => {
   const file = join(mkdtempSync(join(tmpdir(), 'er-admin-')), 'nested', 'edits.json');
   const t = '2026-07-10T09:57:00Z';
