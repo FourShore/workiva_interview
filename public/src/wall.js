@@ -120,11 +120,17 @@ let loadedOnce = false;
 async function load() {
   // 1. Fetch and parse. A failure here is a connection or feed problem.
   let raw;
+  // AbortController rather than AbortSignal.timeout, which older kiosk and smart-TV browsers lack.
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), FETCH_TIMEOUT_MS);
   try {
-    const res = await fetch(DATA_URL, { cache: 'no-store', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    const res = await fetch(DATA_URL, { cache: 'no-store', signal: abort.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     raw = await res.json();
+    clearTimeout(timer);
   } catch (err) {
+    clearTimeout(timer);
+    if (abort.signal.aborted) err = new Error(`no response after ${FETCH_TIMEOUT_MS / 1000} s`);
     if (!loadedOnce) fatal('The status board cannot load patient data. Use the downtime procedure.', `Technical detail: ${err.message}`);
     // Keep the last good picture on screen, but say loudly that it is no longer updating.
     else showSystem('lost', '⚠ CONNECTION LOST · board is not updating');
@@ -149,8 +155,12 @@ async function load() {
 }
 
 // Each load is scheduled only after the previous one settles, so requests never overlap or land out of order.
+// The finally keeps the board refreshing even if a load fails in a way nobody expected.
 async function loop() {
-  await load();
-  setTimeout(loop, REFRESH_MS);
+  try {
+    await load();
+  } finally {
+    setTimeout(loop, REFRESH_MS);
+  }
 }
-loop();
+loop().catch((err) => console.error(err));
