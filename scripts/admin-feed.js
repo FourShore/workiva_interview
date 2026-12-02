@@ -26,6 +26,9 @@ export const STATUSES = [
 ];
 export const MAX_EDITS = 2000;
 export const MAX_MESSAGES_PER_REQUEST = 10;
+/** How far ahead of the server clock an edit's sent_at may be. Allows for a device clock that runs a little fast. */
+export const MAX_FUTURE_MS = 5 * 60 * 1000;
+const SENT_AT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,23}$/;
@@ -38,10 +41,16 @@ const onlyKeys = (obj, allowed) => Object.keys(obj).every((k) => allowed.include
  * Clinical readings and identity fields are deliberately not editable here.
  * Returns { ok: true, message } or { ok: false, error }.
  */
-export function validateMessage(msg) {
+export function validateMessage(msg, now = new Date()) {
   if (!isObj(msg)) return { ok: false, error: 'Each change must be an object.' };
   const sentAt = msg.sent_at;
-  if (typeof sentAt !== 'string' || Number.isNaN(Date.parse(sentAt))) return { ok: false, error: 'sent_at must be a readable time.' };
+  // Only the exact format the boards read. Anything looser would be stored but then applied with no ordering.
+  if (typeof sentAt !== 'string' || !SENT_AT_RE.test(sentAt) || Number.isNaN(Date.parse(sentAt))) {
+    return { ok: false, error: 'sent_at must be a full ISO time with a zone, for example 2026-07-10T09:57:00Z.' };
+  }
+  // sent_at moves every board's data clock, so one edit stamped far ahead would break wait times
+  // and vitals age on every screen and block later updates to the same record.
+  if (Date.parse(sentAt) > now.getTime() + MAX_FUTURE_MS) return { ok: false, error: 'sent_at is in the future.' };
 
   if (msg.type === 'patient') {
     const p = msg.patient;
@@ -118,7 +127,7 @@ export function createAdminFeed({ file = null, now = () => new Date(), newId = n
       if (incoming.length > MAX_MESSAGES_PER_REQUEST) return { ok: false, error: 'Too many changes in one request.' };
       const cleaned = [];
       for (const msg of incoming) {
-        const v = validateMessage(msg);
+        const v = validateMessage(msg, now());
         if (!v.ok) return v;
         cleaned.push(v.message);
       }
