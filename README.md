@@ -29,12 +29,19 @@ Static sites are on Render's free tier.
 
 ## What the board shows
 
-- **Banner** with the feed's system status. The sample is an offline fallback snapshot, so the banner stays visible and says how old the data is.
-- **Summary tiles** that double as filters: active patients, priority 1, waiting, overdue vitals, records with data errors, open rooms.
-- **Patients** sorted by priority, with the recorded triage level, vitals, vitals age, wait time and data flags. Click a row for the reasons and the raw record.
-- **Beds** with every patient recorded in each bed, so double-booked beds are obvious.
-- **Staff** roster.
-- **Data issues** grouped by type, for whoever has to clean the records up.
+There are two pages.
+
+**Wall view (`/`)** is the default. It is built for a screen on the wall that staff read from across the room, so it fits on one screen with no scrolling or clicking, uses large high-contrast type on a dark background, and scales with the display (1080p or 4K).
+
+- A header with the time the data is from and a loud banner when the feed is offline or the connection drops.
+- Six large numbers: immediate, very urgent, in department, waiting, vitals overdue, rooms open.
+- **Immediate** patients as large rows: bed, name, complaint, status and wait time.
+- **Very urgent** patients as compact tiles, and counts only for the lower priorities.
+- Two markers only: a red `!` for a critical vital sign and a purple `⚠` when the record needs checking at the bedside (for example a bed recorded for more than one patient).
+- Names are shortened to "Surname, F." because the screen is visible to the whole room.
+- The page re-reads the data every 60 seconds and rotates pages automatically if a list does not fit.
+
+**Detail view (`/detail.html`)** is for the desk. It has the full sortable and searchable patient table with vitals, the Beds and Staff views, and the Data issues list with every flag and the raw record.
 
 ## How bad data is handled
 
@@ -64,10 +71,13 @@ Thresholds live at the top of `normalize.js` (`VITAL_SPECS`, `ALERT_THRESHOLDS`,
 
 ```
 public/               everything that is deployed
-  index.html
-  styles.css
-  src/normalize.js    data cleaning and flagging (pure, unit tested)
-  src/app.js          rendering and filters
+  index.html          wall view
+  wall.css
+  src/wall.js
+  detail.html         detail view
+  detail.css
+  src/app.js
+  src/normalize.js    data cleaning and flagging, shared by both views (pure, unit tested)
   data/               the snapshot the board reads
 scripts/serve.js      zero-dependency local static server
 test/                 node:test suite, run against the real snapshot
@@ -76,7 +86,7 @@ render.yaml           Render static site blueprint
 
 ## Known limits and next steps
 
-- The board reads a static file. A live feed only needs `DATA_URL` in `app.js` to change, plus a refresh timer.
+- The board reads a static file. A live feed only needs `DATA_URL` in `wall.js` and `app.js` to change.
 - Alert thresholds are adult values. Children only skip the heart-rate "watch" band. Age-banded ranges need clinical input.
 - Whether a hallway location can hold several patients, and what "waiting for bed" means for a patient who has a bed, are open questions for clinical staff. Both are flagged at a lower severity for now.
 - Doctors are not linked to patients in the feed, so no assignments are shown.
