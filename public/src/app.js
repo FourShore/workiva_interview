@@ -1,6 +1,14 @@
-import { normalize, comparePriority, STALE_VITALS_MIN } from './normalize.js';
+import { comparePriority, STALE_VITALS_MIN } from './normalize.js';
+import { createStore, ingest, buildModel, serializeStore, restoreStore } from './ingest.js';
+import { pollSource, playScript, healthOf } from './feed.js';
 
+// Where data comes from. Both files are polled, so replacing either one reaches open boards without a reload.
+// To read a real feed on another host, change FEED_URL here (that host must allow cross-origin requests).
 const DATA_URL = 'data/er_status_board_data.json';
+const FEED_URL = 'data/updates.json';
+const SIM_URL = 'data/sim_updates.json';
+const POLL_MS = 15000;
+const CACHE_KEY = 'er-board:last-known-good:v1';
 const $ = (id) => document.getElementById(id);
 
 /** Tiny DOM helper. Text always goes through textContent, so feed data cannot inject markup. */
@@ -33,6 +41,9 @@ const FLAG_LABELS = {
   SNAPSHOT_TIME: 'Snapshot time', SNAPSHOT_INVALID: 'Snapshot unreadable', SECTION_MISSING: 'Section missing', RECORD_INVALID: 'Unreadable record',
   DUPLICATE_ROOM: 'Duplicate room', ROOM_STATUS_CONFLICT: 'Room status conflict', ROOM_OCCUPANT_UNKNOWN: 'Unknown occupant',
   ROOM_OCCUPANT_DISCHARGED: 'Occupant discharged',
+  UPDATE_REJECTED: 'Update rejected', SNAPSHOT_REJECTED: 'Snapshot rejected', UPDATE_STALE: 'Out-of-order update ignored',
+  UPDATE_AMBIGUOUS: 'Update not applied', PATIENT_UNREGISTERED: 'Not registered', VITALS_CARRIED_OVER: 'Older readings shown',
+  SECTION_CARRIED_OVER: 'Section carried over',
 };
 const SEV = { error: { icon: '⛔', word: 'Error', rank: 0 }, warn: { icon: '⚠', word: 'Warning', rank: 1 }, info: { icon: 'ℹ', word: 'Note', rank: 2 } };
 const ACUITY_NAMES = { 1: 'Priority 1: immediate', 2: 'Priority 2: very urgent', 3: 'Priority 3: urgent', 4: 'Priority 4: standard', 5: 'Priority 5: non-urgent' };
@@ -292,32 +303,180 @@ function fatal(title, detail) {
   $('clock').textContent = 'No data loaded.';
 }
 
-async function main() {
-  let raw;
-  try {
-    const res = await fetch(DATA_URL, { cache: 'no-store' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    raw = await res.json();
-  } catch (err) {
-    fatal('The status board could not load patient data. Use the paper downtime procedure.', `Technical detail: ${err.message}`);
-    return;
-  }
-  model = normalize(raw);
-  if (!model.patients.length) {
-    fatal('The data feed contained no readable patients. Do not treat this as an empty department.', model.datasetFlags.map((f) => f.message).join(' '));
-    return;
-  }
+// ---------- data in: ingest, saved copy, sources
+
+const params = new URLSearchParams(location.search);
+const SIM = params.has('sim');
+const clockTime = (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+const ago = (t) => fmtDur(Math.max(0, Math.round((Date.now() - t) / 60000)));
+
+let store = createStore();
+let restored = null; // { savedAt } when the board was started from the copy saved in this browser
+let simNote = null;
+const sources = [];
+
+/** Rebuilds the model from the store and redraws. Filters, sort, tab and open rows are kept. */
+function refresh() {
+  model = buildModel(store);
+  if (!model.patients.length) return;
+  $('fatal').hidden = true;
   $('app').hidden = false;
   renderChrome();
   renderPatients();
   renderBeds();
   renderStaff();
   renderIssues();
-  setTab('patients');
+  setTab(state.tab);
+}
 
+/** Keeps the last good data in this browser so a reload during an outage still shows the board. */
+function save() {
+  if (SIM || !store.base) return;
+  try {
+    localStorage.setItem(CACHE_KEY, JSON.stringify({ savedAt: Date.now(), store: serializeStore(store) }));
+  } catch { /* storage full or blocked: the board still works, it just cannot survive a reload offline */ }
+}
+
+function restore() {
+  if (SIM) return;
+  try {
+    const saved = JSON.parse(localStorage.getItem(CACHE_KEY));
+    const s = saved && restoreStore(saved.store);
+    if (!s) return;
+    store = s;
+    restored = { savedAt: saved.savedAt };
+    refresh();
+  } catch { /* nothing usable saved */ }
+}
+
+/** Single entry point for new data, whatever the source. Never throws. */
+function accept(payload) {
+  let result;
+  try {
+    result = ingest(store, payload);
+  } catch (err) {
+    console.error('Ingest failed', err);
+    return { received: 0, accepted: 0, duplicates: 0, rejected: 1, snapshot: false };
+  }
+  if (result.accepted || result.rejected) {
+    refresh();
+    save();
+  }
+  return result;
+}
+
+function renderSourceStatus() {
+  const marks = { up: '● up', degraded: '◐ retrying', down: '✕ down', pending: '… checking' };
+  const feed = model?.feed;
+  const parts = [];
+  if (SIM) parts.push(`Demo feed with simulated updates. ${simNote ?? 'Starting…'}`);
+  else parts.push(sources.map((s) => `${s.name}: ${marks[healthOf(s)]}`).join(' · '));
+  if (feed) parts.push(`${feed.applied} update${feed.applied === 1 ? '' : 's'} applied since the ${fmtTime(feed.snapshotAt)} snapshot${feed.needReview ? `, ${feed.needReview} need review` : ''}${feed.ignored ? `, ${feed.ignored} out of order ignored` : ''}`);
+  const okTimes = sources.map((s) => s.lastOkAt).filter(Boolean);
+  if (okTimes.length) parts.push(`Last checked ${clockTime(Math.max(...okTimes))}`);
+  $('feed').textContent = parts.join('. ') + '.';
+
+  const down = sources.filter((s) => healthOf(s) === 'down');
+  const neverReached = sources.length > 0 && !okTimes.length && sources.every((s) => s.failures > 0);
+  const outage = $('outage');
+  const hasData = Boolean(model?.patients.length);
+  outage.hidden = !hasData || !(down.length || neverReached);
+  if (!outage.hidden) {
+    const failing = down.length ? down : sources;
+    const since = Math.min(...failing.map((s) => s.downSince ?? Date.now()));
+    const lastOk = okTimes.length ? `Last successful contact ${clockTime(Math.max(...okTimes))}.` : 'No source has answered since this page was opened.';
+    const origin = restored && !okTimes.length ? ` This is the copy saved in this browser at ${clockTime(restored.savedAt)} on ${new Date(restored.savedAt).toLocaleDateString()}.` : '';
+    outage.replaceChildren(
+      `⚠ Source offline: ${failing.map((s) => s.name).join(', ')} unreachable for ${ago(since)} (since ${clockTime(since)}).`,
+      h('small', {}, `The board is showing the last data it received, as of ${fmtTime(model.referenceAt)}.${origin} Patients may have changed since then. Verify at the bedside. ${lastOk} Retrying automatically.`));
+  }
+
+  // With nothing saved and nothing reachable there is no board to show. Keep retrying in the background.
+  const snapshot = sources[0];
+  if (!hasData && snapshot && snapshot.failures > 0) {
+    fatal('The status board could not load patient data. Use the paper downtime procedure.', `Technical detail: ${snapshot.error}. Retrying automatically. A data file can also be loaded by hand below.`);
+  } else if (!hasData && snapshot?.lastOkAt) {
+    fatal('The data feed contained no readable patients. Do not treat this as an empty department.', (model?.issues ?? []).filter((i) => i.scope !== 'patient').map((i) => i.message).join(' '));
+  }
+}
+
+function startSources() {
+  const seconds = Number(params.get('poll'));
+  const intervalMs = seconds >= 2 && seconds <= 600 ? seconds * 1000 : POLL_MS;
+  // ?feed= may point at another file on this site only, so a crafted link cannot show outside data on the board.
+  let feedUrl = FEED_URL;
+  const wanted = params.get('feed');
+  if (wanted) {
+    try {
+      const u = new URL(wanted, location.href);
+      if (u.origin === location.origin) feedUrl = u.href;
+    } catch { /* keep the default */ }
+  }
+  for (const [name, url] of [['Snapshot file', DATA_URL], ['Update feed', feedUrl]]) {
+    const poller = pollSource({ name, url, intervalMs, onPayload: accept, onStatus: renderSourceStatus });
+    sources.push(poller.source);
+    poller.start();
+  }
+  window.addEventListener('online', () => renderSourceStatus());
+}
+
+async function startSimulation() {
+  try {
+    const load = async (url) => {
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
+      return res.json();
+    };
+    accept(await load(DATA_URL));
+    const script = await load(SIM_URL);
+    const seconds = Number(params.get('sim'));
+    playScript(script.updates, {
+      intervalMs: seconds >= 0.2 && seconds <= 60 ? seconds * 1000 : 3000,
+      onPayload: (msg, n, total) => {
+        accept(msg);
+        simNote = `Step ${n} of ${total}: ${msg.note ?? msg.type}`;
+        renderSourceStatus();
+      },
+      onDone: () => { simNote = 'Script finished. Reload to play it again'; renderSourceStatus(); },
+    });
+  } catch (err) {
+    fatal('The demo feed could not be loaded.', `Technical detail: ${err.message}`);
+  }
+  renderSourceStatus();
+}
+
+/** Manual fallback: staff can load a snapshot or update file by hand during a long outage. */
+async function loadFile(file) {
+  const note = $('upload-note');
+  try {
+    const r = accept(JSON.parse(await file.text()));
+    const bits = [`${r.accepted} of ${r.received} item${r.received === 1 ? '' : 's'} loaded from ${file.name}`];
+    if (r.duplicates) bits.push(`${r.duplicates} already on the board`);
+    if (r.rejected) bits.push(`${r.rejected} rejected, see the Data issues tab`);
+    note.textContent = `${bits.join(', ')}.`;
+  } catch (err) {
+    note.textContent = `${file.name} could not be read as JSON (${err.message}). Nothing was changed.`;
+  }
+  renderSourceStatus();
+}
+
+function main() {
   $('search').addEventListener('input', (e) => { state.q = e.target.value; renderPatients(); });
   $('flagged-only').addEventListener('change', (e) => { state.errorsOnly = e.target.checked; renderPatients(); });
   $('sort').addEventListener('change', (e) => { state.sort = e.target.value; renderPatients(); });
+  $('upload').addEventListener('change', (e) => { const [file] = e.target.files; if (file) loadFile(file); e.target.value = ''; });
+
+  restore();
+  if (SIM) startSimulation();
+  else startSources();
+  renderSourceStatus();
+  setInterval(renderSourceStatus, 30000); // keeps "unreachable for" counting
+
+  // Lets another script or the console push data in: erBoard.ingest({ type: 'vitals', ... })
+  window.erBoard = { ingest: (payload) => { const r = accept(payload); renderSourceStatus(); return r; } };
+
+  // Caches the page itself so the board still opens after a reload with no network.
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 
 main();

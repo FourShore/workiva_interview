@@ -6,6 +6,7 @@
   "description": "Lightweight ER triage status board (no runtime dependencies)",
   "scripts": {
     "start": "node scripts/serve.js",
+    "simulate": "node scripts/simulate.js",
     "test": "node --test"
   }
 }
