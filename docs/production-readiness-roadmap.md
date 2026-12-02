@@ -9,23 +9,23 @@ This document covers the engineering and compliance work around the board. It do
 
 ## 1. The short version
 
-- **Total effort is roughly 51 to 80 person-weeks.** With the team assumed below, that is about 9 to 12 months on the calendar, because the longest items are waits on other people (hospital IT, the EHR vendor, clinicians, a security assessor) and not engineering time.
+- **Total effort is roughly 50 to 79 person-weeks.** With the team assumed below, that is about 9 to 12 months on the calendar, because the longest items are waits on other people (hospital IT, the EHR vendor, clinicians, a security assessor) and not engineering time.
 - **Three things block real patient data entirely:** a backend with a database (B1), hosting under a signed BAA (C2), and hospital sign-in with roles (C3). Nothing with real data should run before all three are done.
 - **The biggest single item and the biggest unknown is EHR integration (B5),** at 8 to 16 person-weeks and 3 to 6 months of calendar time. Start the conversation with hospital IT in week one, because the wait starts when you ask.
-- **A good share of the MVP carries over.** The cleaning and merge logic (`public/src/normalize.js`, `public/src/ingest.js`) is pure JavaScript with no DOM access and already runs under Node in the test suite, so the server can reuse it instead of rewriting it. All data already enters through one `ingest()` function, so swapping polling for push is a small change on the client.
+- **A good share of the MVP carries over.** There is already a small zero-dependency Node server (`scripts/serve.js`) with a validated write path for admin edits, which B1 and B6 build on. The cleaning and merge logic (`public/src/normalize.js`, `public/src/ingest.js`) is pure JavaScript with no DOM access and already runs under Node in the test suite, so the server can reuse it instead of rewriting it. All data already enters through one `ingest()` function, so swapping polling for push is a small change on the client.
 - **Two decisions change the estimate more than anything else** and should be made first: whether staff edits are written back to the EHR, and whether the board counts as a medical device. Both are in section 9.
 
 ## 2. Where the MVP is today
 
 | Area | Today | Why it is not production grade |
 |---|---|---|
-| Hosting | Render static site publishing `public/`, free tier, no build step (`render.yaml`) | Public URL, no sign-in, no BAA, single region, no server code |
-| Data source | Two JSON files polled every 15 seconds (`public/src/live.js`, `public/src/feed.js`) | Files are edited by hand. There is no connection to a hospital system |
-| Source of truth | Each browser holds its own store | Two screens can disagree. There is nowhere to record an edit |
+| Hosting | One Render web service on the free plan running `node scripts/serve.js`, which serves `public/` and a small admin API (`render.yaml`) | Public URL, no sign-in, no BAA, single instance, sleeps when idle, disk is wiped on every restart or deploy |
+| Data source | A snapshot file and an update feed polled every 15 seconds (`public/src/live.js`, `public/src/feed.js`). The server appends admin edits to the feed | The snapshot is a file edited by hand. There is no connection to a hospital system |
+| Source of truth | Each browser builds its own store from the snapshot plus the feed. The server keeps only an edit log in `var/admin-edits.json` | Two screens can disagree for a polling interval. There is no database, and on the free plan the edit log is lost on restart |
 | Outage cache | Last-known-good copy in `localStorage`, page shell cached by `public/sw.js` | Patient data sits unencrypted on whichever device opened the board |
-| Validation | Runs in the browser in `normalize.js` | Flags problems but cannot prevent them, because nothing owns the data |
-| Editing | An iPad admin view is being built now | With no backend, edits cannot be shared, attributed or audited |
-| Tests and CI | `node --test` unit tests for normalize, ingest and wall text helpers, run by `.github/workflows/test.yml` | No browser tests, no accessibility tests, no staging, deploys are not gated |
+| Validation | Cleaning and flagging run in the browser in `normalize.js`. The server checks admin edits against an allow-list (`scripts/admin-feed.js`) | The server checks the shape of an edit, not the state of the board, so it cannot stop a double-booked bed or a duplicate ID |
+| Editing | The iPad admin view (`/admin.html`) changes status, bed and triage level. Edits reach every board through the feed. An optional shared PIN (`ADMIN_PIN`) guards saving | No user accounts, so the log records what changed but not who. With `ADMIN_PIN` unset anyone with the URL can save edits, and PIN attempts are not limited. Two people editing one patient overwrite each other, and there is no undo |
+| Tests and CI | `node --test` unit tests for normalize, ingest, admin edits and wall text helpers, run by `.github/workflows/test.yml` | No browser tests, no accessibility tests, no staging, deploys are not gated |
 | Monitoring | None. The board reports source health to whoever is looking at it | Nobody is told when a wall screen is stale or down |
 | Clinical content | Thresholds in `normalize.js` are adult placeholder values | Not reviewed by clinicians. The README says so |
 | Sample data | Synthetic and committed to the repo | Fine as test fixtures. The risk is the same public site ever being pointed at real data |
@@ -63,7 +63,7 @@ This document covers the engineering and compliance work around the board. It do
 
 | ID | Step | Size | Person-weeks | Blocking | Depends on |
 |---|---|---|---|---|---|
-| C1 | Keep real data off the current public site | S | 0.5 | Yes | None |
+| C1 | Lock down the current deployment and keep real data off it | S | 0.5 | Yes | None |
 | C2 | HIPAA-eligible hosting under a BAA | M | 2 to 3 | Yes | B1 |
 | C3 | Hospital sign-in (SSO) and role-based access | L | 4 to 6 | Yes | B1 |
 | C4 | Audit log of views and changes | M | 2 to 3 | Yes | B1, C3 |
@@ -72,7 +72,7 @@ This document covers the engineering and compliance work around the board. It do
 
 Subtotal: 12.5 to 18.5 person-weeks.
 
-- **C1.** The sample data is synthetic, so it can stay in the repo as test fixtures. What needs doing is making sure the public static site can never be given real data: label it as a demo, keep `FEED_URL` in `live.js` pointed at the sample files, and make the repo private if hospital configuration will ever live in it.
+- **C1.** The most immediate exposure is the admin API on the deployed site. If `ADMIN_PIN` is not set, anyone who has the URL can save edits that every board then shows, and when it is set there is no limit on PIN attempts. Set the PIN on the Render service today, make the server refuse to accept edits when no PIN is configured outside local development, and rate-limit failed attempts. This is a stopgap until C3 replaces the shared PIN with real sign-in. Separately, the sample data is synthetic, so it can stay in the repo as test fixtures. What needs doing is making sure the public demo site can never be given real data: label it as a demo, keep `FEED_URL` in `live.js` pointed at the sample files, and make the repo private if hospital configuration will ever live in it.
 - **C2.** Move to hosting that will sign a Business Associate Agreement, with encryption in transit and at rest, private networking for the database, and managed secrets. Render advertises a HIPAA-enabled workspace option on paid plans, which would keep `render.yaml` and the deploy flow. Confirm that with Render, or use a HIPAA-eligible setup on AWS, Azure or Google Cloud if the hospital already has one. Most of the effort is infrastructure-as-code and network setup. The BAA itself is paperwork that can take 2 to 4 weeks.
 - **C3.** SAML or OIDC against the hospital identity provider, with at least three roles: wall display (view only, shortened names as today), clinical staff (detail view), and admin (iPad edit view). The wall screens need a device identity and not a person's login, with a session that does not expire mid-shift. Hospital IT has to register the application, which usually takes a few weeks.
 - **C4.** Record who viewed which patient record and who changed what, with before and after values, in append-only storage with a defined retention period. The detail view and the iPad view are per-person access and need full logging. The wall view is a shared display, so log the device and location.
@@ -88,16 +88,16 @@ Subtotal: 12.5 to 18.5 person-weeks.
 | B3 | Push updates instead of polling | M | 2 | No | B1 |
 | B4 | Server-side last-known-good cache | S | 1 | No | B1 |
 | B5 | EHR integration (HL7 v2 or FHIR) | XL | 8 to 16 | Yes, for live data | B1, B2, C2 |
-| B6 | Edit API for the iPad admin view | L | 4 to 6 | Yes, before edits | B1, B2, C3, C4 |
+| B6 | Production edit API for the iPad admin view | M to L | 3 to 5 | Yes, before edits | B1, B2, C3, C4 |
 
-Subtotal: 21 to 34 person-weeks.
+Subtotal: 20 to 33 person-weeks.
 
-- **B1.** A Node service with a Postgres database holding patients, rooms, staff and an event log of every update received. Staying on Node lets the server import `ingest.js` and `normalize.js` as they are, since both are pure modules already exercised by `node --test`. The server runs ingest and normalization once and sends every screen the same view model, which removes the "two screens can differ" limit in the README. Everything else in this roadmap sits on this step.
+- **B1.** Grow the existing server (`scripts/serve.js`) into a Node service with a Postgres database holding patients, rooms, staff and an event log of every update received. Staying on Node lets the server import `ingest.js` and `normalize.js` as they are, since both are pure modules already exercised by `node --test`. The server runs ingest and normalization once and sends every screen the same view model, which removes the "two screens can differ" limit in the README. Everything else in this roadmap sits on this step.
 - **B2.** Turn the flags in [data-cleanup-strategy.md](data-cleanup-strategy.md) into rules the server enforces where it owns the data: unique patient IDs, one active patient per bed, vitals inside possible ranges, valid triage levels. Incoming EHR data that breaks a rule is still accepted and flagged, as that document requires, because the board must never drop a patient. Edits made through the board are rejected if they break a rule.
 - **B3.** Server-sent events or WebSockets in place of the 15 second poll. The client change is small because every source already calls `ingest()`. Keep polling as the automatic fallback when the push connection drops, and keep the existing source health display and outage banner.
 - **B4.** The server keeps the last good state and its timestamp, and serves it marked as stale when the EHR feed is down. This replaces most of what `localStorage` does today and is what makes C5 possible.
 - **B5.** Replace the JSON files with a real feed. The usual route is HL7 v2 ADT and observation messages through the hospital's interface engine. FHIR subscriptions or polling are the alternative if the EHR supports them for this data. An adapter maps those onto the message format in the README. The engineering is 8 to 16 person-weeks depending on how many message types are needed and how clean the hospital's data is. The calendar time is 3 to 6 months, driven by hospital IT's queue, a test environment, and vendor review if this goes through Epic's or Oracle Health's app programs. A stable patient identifier from the source also resolves the shared-ID and unmatched-reading cases the board can only flag today.
-- **B6.** The iPad admin view needs somewhere to send its edits: an authenticated write API with per-field permissions, protection against two people editing the same record (version checks, with the loser shown the newer value), and an audit entry per change. This estimate assumes edits stay in the board's own database as local annotations or corrections. Writing changes back to the EHR is a separate XL item, covered in section 9.
+- **B6.** The iPad admin view already saves through `POST /api/updates`, with an allow-list of editable fields in `scripts/admin-feed.js` and an append-only edit log. What is missing for production: storing edits in the database instead of a JSON file capped at 2,000 entries, tying each edit to a signed-in user and role (C3) with an audit entry (C4), checking edits against the current state of the board (B2), protection against two people editing the same record (version checks, with the loser shown the newer value), a way to undo an edit, and real timestamps in place of the frozen data clock the sample uses. This estimate assumes edits stay in the board's own database as local annotations or corrections. Writing changes back to the EHR is a separate XL item, covered in section 9.
 
 ### R. Reliability
 
@@ -154,11 +154,11 @@ Subtotal: 5 to 9 person-weeks.
 | Workstream | Person-weeks |
 |---|---|
 | C. Compliance and security | 12.5 to 18.5 |
-| B. Backend | 21 to 34 |
+| B. Backend | 20 to 33 |
 | R. Reliability | 7 to 10 |
 | Q. Quality | 5.5 to 8.5 |
 | P. Rollout | 5 to 9 |
-| **Total** | **51 to 80** |
+| **Total** | **50 to 79** |
 
 With two engineers that is 6 to 10 months of engineering. The calendar is closer to 9 to 12 months because B5, C6 and Q3 wait on other people.
 
@@ -211,6 +211,7 @@ Phases overlap because the two engineers can work on separate streams.
 - The wall and detail views, their layout and the accessibility choices already made.
 - `normalize.js` and `ingest.js`, moved to run on the server and still shared with the client for rendering.
 - The message format and merge rules in the README, as the internal format the EHR adapter maps onto.
+- The admin view and its edit rules: edits as ordinary update messages, the allow-list of editable fields, and the append-only log.
 - The outage behaviour: source health, the loud banner, backoff, and the offline page shell.
 - Demo mode (`?sim=1`) and the simulator script, which become the basis for staging data and end-to-end tests.
 
