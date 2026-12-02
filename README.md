@@ -73,7 +73,8 @@ Thresholds live at the top of `normalize.js` (`VITAL_SPECS`, `ALERT_THRESHOLDS`,
 public/               everything that is deployed
   index.html          wall view
   wall.css
-  src/wall.js
+  src/wall.js         wall rendering, refresh and paging
+  src/wall-format.js  wall text helpers (pure, unit tested)
   detail.html         detail view
   detail.css
   src/app.js

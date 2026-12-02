@@ -58,7 +58,8 @@ main {
 .panel h2 .n { color: var(--muted); font-weight: 600; }
 .dot { width: 1.2rem; height: 1.2rem; border-radius: 50%; display: inline-block; }
 .d1 { background: var(--p1); } .d2 { background: var(--p2); }
-.pager { display: flex; gap: .4rem; }
+.pager { display: flex; gap: .4rem; align-items: center; }
+.pagetext { font-size: 1.1rem; font-weight: 700; color: var(--p3); margin-right: .4rem; }
 .pager i { width: .7rem; height: .7rem; border-radius: 50%; background: var(--line); }
 .pager i.on { background: var(--text); }
 
@@ -74,7 +75,7 @@ main {
 .who small, .what small { display: block; font-size: 1.1rem; font-weight: 400; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
 .what { font-size: 1.4rem; font-weight: 600; }
 .what small { display: flex; align-items: center; gap: .6rem; }
-.what small .txt { overflow: hidden; text-overflow: ellipsis; }
+.what small .txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .wait { font-size: 1.5rem; font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
 .tag { flex: none; font-size: 1rem; font-weight: 800; border-radius: .3rem; padding: .05rem .45rem; }
 .tag.vital { background: var(--p1); color: #fff; }

@@ -1,9 +1,11 @@
 // Wall view: a single, non-interactive screen meant to be read from across the room.
 // It shows only what changes a decision at a glance. Everything else lives in detail.html.
-import { normalize, STALE_VITALS_MIN, VITAL_SPECS } from './normalize.js';
+import { normalize, STALE_VITALS_MIN } from './normalize.js';
+import { hhmm, dur, shortName, statusText, tags, bedLabel } from './wall-format.js';
 
 const DATA_URL = 'data/er_status_board_data.json';
 const REFRESH_MS = 60_000; // re-read the feed
+const FETCH_TIMEOUT_MS = 15_000; // a stalled request counts as a lost connection
 const PAGE_MS = 12_000;    // rotate pages when a list does not fit
 const P1_PAGE = 10;
 const P2_PAGE = 24;
@@ -15,40 +17,6 @@ function h(tag, cls, ...children) {
   for (const c of children.flat()) if (c !== null && c !== undefined && c !== false) el.append(c instanceof Node ? c : document.createTextNode(String(c)));
   return el;
 }
-
-const hhmm = (d) => (d ? `${d.toISOString().slice(11, 16)} UTC` : '--:--');
-const dur = (min) => (min === null || min === undefined || min < 0 ? '?' : min >= 60 ? `${Math.floor(min / 60)}h ${String(min % 60).padStart(2, '0')}m` : `${min}m`);
-
-/** "Petra Fischer" -> "Fischer, P." A wall screen is visible to the whole room, so first names are reduced to an initial. */
-function shortName(name) {
-  if (!name) return 'Name unknown';
-  const parts = name.split(/\s+/);
-  return parts.length < 2 ? name : `${parts.at(-1)}, ${parts[0][0]}.`;
-}
-
-const STATUS_SHORT = {
-  'awaiting specialist consult': 'Awaiting consult',
-  'stable - monitoring': 'Monitoring',
-  'waiting room - not yet triaged': 'Waiting room',
-};
-function statusText(p) {
-  if (!p.status) return 'Status unknown';
-  const s = STATUS_SHORT[p.status.toLowerCase()] ?? p.status.replace(/^critical\s*-\s*/i, '');
-  return s[0].toUpperCase() + s.slice(1);
-}
-
-const SHORT = { hr: 'HR', bp_systolic: 'BP', bp_diastolic: 'BP', spo2: 'SpO2', temp_f: 'Temp' };
-/** The one or two things worth shouting about for this patient. */
-function tags(p) {
-  const out = p.alerts.filter((a) => a.level === 'critical').map((a) => ({ kind: 'vital', text: `! ${a.label}` }));
-  const bad = [...new Set(Object.keys(VITAL_SPECS).filter((k) => p.vitals[k].state === 'invalid').map((k) => SHORT[k]))];
-  if (bad.length) out.push({ kind: 'data', text: `⚠ Recheck ${bad.join(', ')}` });
-  if (p.triage === null) out.push({ kind: 'data', text: '⚠ Re-triage' });
-  return out;
-}
-
-/** "HALLWAY1" -> "HALL 1", "TRAUMA2" -> "TRAUMA 2". Short room codes like "A12" are left alone. */
-const bedLabel = (bed) => bed.replace(/^HALLWAY/i, 'HALL').replace(/^([A-Za-z]{3,})(\d+)$/, '$1 $2');
 
 function bedEl(p) {
   if (!p.bed) return h('div', 'bed none', 'No bed');
@@ -85,7 +53,10 @@ function pager(listEl, dotsEl, pageSize, render) {
     page %= pages;
     const slice = items.slice(page * pageSize, (page + 1) * pageSize);
     listEl.replaceChildren(...(slice.length ? slice.map(render) : [h('div', 'empty', 'None right now')]));
-    dotsEl.replaceChildren(...(pages > 1 ? Array.from({ length: pages }, (_, i) => h('i', i === page ? 'on' : '')) : []));
+    // When a list is paged, say so in words: some patients are off screen right now.
+    dotsEl.replaceChildren(...(pages > 1
+      ? [h('span', 'pagetext', `Page ${page + 1} of ${pages}`), ...Array.from({ length: pages }, (_, i) => h('i', i === page ? 'on' : ''))]
+      : []));
   };
   setInterval(() => { page += 1; draw(); }, PAGE_MS);
   return (next) => { items = next; draw(); };
@@ -110,14 +81,14 @@ function render(model) {
   sys.className = `system${model.isLive ? ' live' : ''}`;
   sys.textContent = model.isLive ? model.systemStatus : `⚠ ${model.systemStatus.split(' - ')[0]} · snapshot, verify at bedside`;
 
-  const open = model.rooms.filter((r) => r.status === 'available' && !r.claimants.length && !r.occupiedBy).map((r) => r.id);
+  const open = model.rooms.filter((r) => r.status === 'available' && !r.claimants.length && !r.occupiedBy).map((r) => bedLabel(r.id));
   $('kpis').replaceChildren(
     kpi('k1', at(1).length, 'Immediate'),
     kpi('k2', at(2).length, 'Very urgent'),
     kpi('', s.active, 'In department'),
     kpi('kw', s.waiting, 'Waiting', 'for bed or triage'),
     kpi('kw', s.vitalsOverdue, 'Vitals overdue', `older than ${STALE_VITALS_MIN} min`),
-    kpi('kg', open.length, 'Rooms open', open.join(' · ') || 'None'),
+    kpi('kg', s.roomsOpen, 'Rooms open', open.join(' · ') || 'None'),
   );
   $('check').textContent = `⚠ ${s.recordsWithErrors} records to check`;
 
@@ -138,12 +109,31 @@ function fatal(title, detail) {
   $('fatal').replaceChildren(title, h('small', '', detail));
 }
 
+function showSystem(cls, text) {
+  const sys = $('system');
+  sys.hidden = false;
+  sys.className = `system ${cls}`;
+  sys.textContent = text;
+}
+
 let loadedOnce = false;
 async function load() {
+  // 1. Fetch and parse. A failure here is a connection or feed problem.
+  let raw;
   try {
-    const res = await fetch(DATA_URL, { cache: 'no-store' });
+    const res = await fetch(DATA_URL, { cache: 'no-store', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const model = normalize(await res.json());
+    raw = await res.json();
+  } catch (err) {
+    if (!loadedOnce) fatal('The status board cannot load patient data. Use the downtime procedure.', `Technical detail: ${err.message}`);
+    // Keep the last good picture on screen, but say loudly that it is no longer updating.
+    else showSystem('lost', '⚠ CONNECTION LOST · board is not updating');
+    return;
+  }
+
+  // 2. Normalize and draw. A failure here is a bug in the board, not the network, so it gets its own message.
+  try {
+    const model = normalize(raw);
     if (!model.patients.length) {
       fatal('The data feed contains no readable patients. Do not treat this as an empty department.', model.datasetFlags.map((f) => f.message).join(' '));
       return;
@@ -153,16 +143,14 @@ async function load() {
     render(model);
     loadedOnce = true;
   } catch (err) {
-    if (!loadedOnce) {
-      fatal('The status board cannot load patient data. Use the downtime procedure.', `Technical detail: ${err.message}`);
-    } else {
-      // Keep the last good picture on screen, but say loudly that it is no longer updating.
-      const sys = $('system');
-      sys.className = 'system lost';
-      sys.textContent = '⚠ CONNECTION LOST · board is not updating';
-    }
+    console.error(err);
+    fatal('The status board hit a display error and may be incomplete. Use the detail view or the downtime procedure.', `Technical detail: ${err.message}`);
   }
 }
 
-load();
-setInterval(load, REFRESH_MS);
+// Each load is scheduled only after the previous one settles, so requests never overlap or land out of order.
+async function loop() {
+  await load();
+  setTimeout(loop, REFRESH_MS);
+}
+loop();
