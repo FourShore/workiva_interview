@@ -1,11 +1,9 @@
 // Wall view: a single, non-interactive screen meant to be read from across the room.
 // It shows only what changes a decision at a glance. Everything else lives in detail.html.
-import { normalize, STALE_VITALS_MIN } from './normalize.js';
+import { STALE_VITALS_MIN } from './normalize.js';
 import { hhmm, dur, shortName, statusText, tags, bedLabel } from './wall-format.js';
+import { startLive } from './live.js';
 
-const DATA_URL = 'data/er_status_board_data.json';
-const REFRESH_MS = 60_000; // re-read the feed
-const FETCH_TIMEOUT_MS = 15_000; // a stalled request counts as a lost connection
 const PAGE_MS = 12_000;    // rotate pages when a list does not fit
 const P1_PAGE = 10;
 const P2_PAGE = 24;
@@ -76,10 +74,6 @@ function render(model) {
 
   $('facility').textContent = model.facility;
   $('asof').textContent = hhmm(model.referenceAt);
-  const sys = $('system');
-  sys.hidden = false;
-  sys.className = `system${model.isLive ? ' live' : ''}`;
-  sys.textContent = model.isLive ? model.systemStatus : `⚠ ${model.systemStatus.split(' - ')[0]} · snapshot, verify at bedside`;
 
   const open = model.rooms.filter((r) => r.status === 'available' && !r.claimants.length && !r.occupiedBy).map((r) => bedLabel(r.id));
   $('kpis').replaceChildren(
@@ -116,51 +110,45 @@ function showSystem(cls, text) {
   sys.textContent = text;
 }
 
-let loadedOnce = false;
-async function load() {
-  // 1. Fetch and parse. A failure here is a connection or feed problem.
-  let raw;
-  // AbortController rather than AbortSignal.timeout, which older kiosk and smart-TV browsers lack.
-  const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), FETCH_TIMEOUT_MS);
-  try {
-    const res = await fetch(DATA_URL, { cache: 'no-store', signal: abort.signal });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    raw = await res.json();
-    clearTimeout(timer);
-  } catch (err) {
-    clearTimeout(timer);
-    if (abort.signal.aborted) err = new Error(`no response after ${FETCH_TIMEOUT_MS / 1000} s`);
-    if (!loadedOnce) fatal('The status board cannot load patient data. Use the downtime procedure.', `Technical detail: ${err.message}`);
-    // Keep the last good picture on screen, but say loudly that it is no longer updating.
-    else showSystem('lost', '⚠ CONNECTION LOST · board is not updating');
-    return;
-  }
+// ---------- live data (see live.js for sources, the saved copy and the demo feed)
 
-  // 2. Normalize and draw. A failure here is a bug in the board, not the network, so it gets its own message.
+let model = null;
+let status = null;
+
+/** The header pill. A source outage outranks whatever status the data itself reports. */
+function renderSystem() {
+  if (!model) return;
+  if (status && status.outage) {
+    // Keep the last good picture on screen, but say loudly that it is no longer updating and how old it is.
+    const mins = Math.max(0, Math.round((Date.now() - status.since) / 60000));
+    const saved = status.restoredAt ? 'saved copy, ' : '';
+    showSystem('lost', `⚠ SOURCE OFFLINE ${dur(mins)} · not updating · ${saved}data from ${hhmm(model.referenceAt)}`);
+  } else if (model.isLive) {
+    showSystem('live', model.systemStatus);
+  } else {
+    showSystem('', `⚠ ${model.systemStatus.split(' - ')[0]} · snapshot, verify at bedside`);
+  }
+}
+
+// A failure while drawing is a bug in the board, not the network, so it gets its own message.
+function draw(next) {
   try {
-    const model = normalize(raw);
-    if (!model.patients.length) {
-      fatal('The data feed contains no readable patients. Do not treat this as an empty department.', model.datasetFlags.map((f) => f.message).join(' '));
-      return;
-    }
+    model = next;
     $('fatal').hidden = true;
     $('app').hidden = false;
     render(model);
-    loadedOnce = true;
+    renderSystem();
   } catch (err) {
     console.error(err);
     fatal('The status board hit a display error and may be incomplete. Use the detail view or the downtime procedure.', `Technical detail: ${err.message}`);
   }
 }
 
-// Each load is scheduled only after the previous one settles, so requests never overlap or land out of order.
-// The finally keeps the board refreshing even if a load fails in a way nobody expected.
-async function loop() {
-  try {
-    await load();
-  } finally {
-    setTimeout(loop, REFRESH_MS);
-  }
-}
-loop().catch((err) => console.error(err));
+startLive({
+  onModel: draw,
+  onStatus: (st) => {
+    status = st;
+    if (st.fatal) fatal(st.fatal.title, st.fatal.detail);
+    else renderSystem();
+  },
+});

@@ -1,6 +1,6 @@
-import { normalize, comparePriority, STALE_VITALS_MIN } from './normalize.js';
+import { comparePriority, STALE_VITALS_MIN } from './normalize.js';
+import { startLive } from './live.js';
 
-const DATA_URL = 'data/er_status_board_data.json';
 const $ = (id) => document.getElementById(id);
 
 /** Tiny DOM helper. Text always goes through textContent, so feed data cannot inject markup. */
@@ -33,6 +33,9 @@ const FLAG_LABELS = {
   SNAPSHOT_TIME: 'Snapshot time', SNAPSHOT_INVALID: 'Snapshot unreadable', SECTION_MISSING: 'Section missing', RECORD_INVALID: 'Unreadable record',
   DUPLICATE_ROOM: 'Duplicate room', ROOM_STATUS_CONFLICT: 'Room status conflict', ROOM_OCCUPANT_UNKNOWN: 'Unknown occupant',
   ROOM_OCCUPANT_DISCHARGED: 'Occupant discharged',
+  UPDATE_REJECTED: 'Update rejected', SNAPSHOT_REJECTED: 'Snapshot rejected', UPDATE_STALE: 'Out-of-order update ignored',
+  UPDATE_AMBIGUOUS: 'Update not applied', PATIENT_UNREGISTERED: 'Not registered', VITALS_CARRIED_OVER: 'Older readings shown',
+  SECTION_CARRIED_OVER: 'Section carried over',
 };
 const SEV = { error: { icon: '⛔', word: 'Error', rank: 0 }, warn: { icon: '⚠', word: 'Warning', rank: 1 }, info: { icon: 'ℹ', word: 'Note', rank: 2 } };
 const ACUITY_NAMES = { 1: 'Priority 1: immediate', 2: 'Priority 2: very urgent', 3: 'Priority 3: urgent', 4: 'Priority 4: standard', 5: 'Priority 5: non-urgent' };
@@ -292,32 +295,67 @@ function fatal(title, detail) {
   $('clock').textContent = 'No data loaded.';
 }
 
-async function main() {
-  let raw;
-  try {
-    const res = await fetch(DATA_URL, { cache: 'no-store' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    raw = await res.json();
-  } catch (err) {
-    fatal('The status board could not load patient data. Use the paper downtime procedure.', `Technical detail: ${err.message}`);
-    return;
-  }
-  model = normalize(raw);
-  if (!model.patients.length) {
-    fatal('The data feed contained no readable patients. Do not treat this as an empty department.', model.datasetFlags.map((f) => f.message).join(' '));
-    return;
-  }
+// ---------- live data (see live.js for sources, the saved copy and the demo feed)
+
+const clockTime = (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+const ago = (t) => fmtDur(Math.max(0, Math.round((Date.now() - t) / 60000)));
+let live = null;
+
+/** Redraws from a new model. Filters, sort, tab and open rows are kept. */
+function draw(next) {
+  model = next;
+  $('fatal').hidden = true;
   $('app').hidden = false;
   renderChrome();
   renderPatients();
   renderBeds();
   renderStaff();
   renderIssues();
-  setTab('patients');
+  setTab(state.tab);
+}
 
+function renderSourceStatus(st) {
+  const marks = { up: '● up', degraded: '◐ retrying', down: '✕ down', pending: '… checking' };
+  const parts = [];
+  if (st.sim) parts.push(`Demo feed with simulated updates. ${st.simNote ?? 'Starting…'}`);
+  else parts.push(st.sources.map((s) => `${s.name}: ${marks[s.health]}`).join(' · '));
+  const feed = st.feed;
+  if (feed) parts.push(`${feed.applied} update${feed.applied === 1 ? '' : 's'} applied since the ${fmtTime(feed.snapshotAt)} snapshot${feed.needReview ? `, ${feed.needReview} need review` : ''}${feed.ignored ? `, ${feed.ignored} out of order ignored` : ''}`);
+  if (st.lastOkAt) parts.push(`Last checked ${clockTime(st.lastOkAt)}`);
+  $('feed').textContent = `${parts.join('. ')}.`;
+
+  const outage = $('outage');
+  outage.hidden = !st.outage;
+  if (st.outage) {
+    const lastOk = st.lastOkAt ? `Last successful contact ${clockTime(st.lastOkAt)}.` : 'No source has answered since this page was opened.';
+    const origin = st.restoredAt ? ` This is the copy saved in this browser at ${clockTime(st.restoredAt)} on ${new Date(st.restoredAt).toLocaleDateString()}.` : '';
+    outage.replaceChildren(
+      `⚠ Source offline: ${st.failing.join(', ')} unreachable for ${ago(st.since)} (since ${clockTime(st.since)}).`,
+      h('small', {}, `The board is showing the last data it received, as of ${fmtTime(st.dataAt)}.${origin} Patients may have changed since then. Verify at the bedside. ${lastOk} Retrying automatically.`));
+  }
+  if (st.fatal) fatal(st.fatal.title, `${st.fatal.detail} A data file can also be loaded by hand below.`);
+}
+
+/** Manual fallback: staff can load a snapshot or update file by hand during a long outage. */
+async function loadFile(file) {
+  const note = $('upload-note');
+  try {
+    const r = live.ingest(JSON.parse(await file.text()));
+    const bits = [`${r.accepted} of ${r.received} item${r.received === 1 ? '' : 's'} loaded from ${file.name}`];
+    if (r.duplicates) bits.push(`${r.duplicates} already on the board`);
+    if (r.rejected) bits.push(`${r.rejected} rejected, see the Data issues tab`);
+    note.textContent = `${bits.join(', ')}.`;
+  } catch (err) {
+    note.textContent = `${file.name} could not be read as JSON (${err.message}). Nothing was changed.`;
+  }
+}
+
+function main() {
   $('search').addEventListener('input', (e) => { state.q = e.target.value; renderPatients(); });
   $('flagged-only').addEventListener('change', (e) => { state.errorsOnly = e.target.checked; renderPatients(); });
   $('sort').addEventListener('change', (e) => { state.sort = e.target.value; renderPatients(); });
+  $('upload').addEventListener('change', (e) => { const [file] = e.target.files; if (file) loadFile(file); e.target.value = ''; });
+  live = startLive({ onModel: draw, onStatus: renderSourceStatus });
 }
 
 main();
