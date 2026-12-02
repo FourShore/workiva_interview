@@ -197,3 +197,5 @@ pre.raw { margin: 6px 0 0; padding: 8px; background: var(--surface); border: 1px
   .board tr.group td, .board tr.detail td { display: block; border-radius: 8px; border: 1px solid var(--line); }
   .count { margin-left: 0; }
 }
+.viewlink { color: var(--focus); font-weight: 600; text-decoration: none; margin-right: 8px; font-size: 14px; }
+.viewlink:hover { text-decoration: underline; }

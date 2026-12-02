@@ -30,24 +30,31 @@ Static sites are on Render's free tier.
 
 ## What the board shows
 
-- **Banner** with the feed's system status. The sample is an offline fallback snapshot, so the banner stays visible and says how old the data is.
-- **Summary tiles** that double as filters: active patients, priority 1, waiting, overdue vitals, records with data errors, open rooms.
-- **Patients** sorted by priority, with the recorded triage level, vitals, vitals age, wait time and data flags. Click a row for the reasons and the raw record.
-- **Beds** with every patient recorded in each bed, so double-booked beds are obvious.
-- **Staff** roster.
-- **Data issues** grouped by type, for whoever has to clean the records up.
+There are two pages.
+
+**Wall view (`/`)** is the default. It is built for a screen on the wall that staff read from across the room, so it fits on one screen with no scrolling or clicking, uses large high-contrast type on a dark background, and scales with the display (1080p or 4K).
+
+- A header with the time the data is from and a loud banner when the feed is offline or the connection drops.
+- Six large numbers: immediate, very urgent, in department, waiting, vitals overdue, rooms open.
+- **Immediate** patients as large rows: bed, name, complaint, status and wait time.
+- **Very urgent** patients as compact tiles, and counts only for the lower priorities.
+- Two markers only: a red `!` for a critical vital sign and a purple `⚠` when the record needs checking at the bedside (for example a bed recorded for more than one patient).
+- Names are shortened to "Surname, F." because the screen is visible to the whole room.
+- The page picks up new data within 15 seconds (see Live data below) and rotates pages automatically if a list does not fit.
+
+**Detail view (`/detail.html`)** is for the desk. It has the full sortable and searchable patient table with vitals, the Beds and Staff views, and the Data issues list with every flag and the raw record.
 
 ## Live data
 
-The board no longer loads one file once. It keeps a small store of the last snapshot plus every update received since, and redraws whenever something new arrives. Filters, sort, the open tab and expanded rows are kept across redraws.
+Neither page loads one file once. Both keep a small store of the last snapshot plus every update received since, and redraw whenever something new arrives. On the detail view, filters, sort, the open tab and expanded rows are kept across redraws. The wiring is shared (`public/src/live.js`), so the wall and the desk always apply the same rules.
 
 ### Where data comes from
 
 | Source | How |
 |---|---|
 | Snapshot file | `data/er_status_board_data.json` is polled every 15 seconds. Replacing it reaches open boards without a reload. |
-| Update feed | `data/updates.json` is polled the same way. It holds a list of update messages (format below). `?feed=other.json` points at another file on the same site. For a real feed on another host, change `FEED_URL` in `app.js`. |
-| Manual file | "Load a snapshot or update file by hand" at the bottom of the page, for long outages. |
+| Update feed | `data/updates.json` is polled the same way. It holds a list of update messages (format below). `?feed=other.json` points at another file on the same site. For a real feed on another host, change `FEED_URL` in `live.js`. |
+| Manual file | "Load a snapshot or update file by hand" at the bottom of the detail view, for long outages. The wall view on the same device picks it up from the saved copy on its next reload. |
 | Script or console | `erBoard.ingest(payload)` |
 
 `?poll=5` changes the polling interval in seconds. All four paths go through the same `ingest()` function in `public/src/ingest.js`, so a WebSocket or server-sent-events source later is a few lines that call it.
@@ -84,8 +91,8 @@ Ingest only decides what data the board holds. Cleaning and flagging still happe
 
 ### Try it
 
-- **Anywhere, including the deployed site:** open `/?sim=1`. The page plays `data/sim_updates.json` on top of the snapshot, one message every 3 seconds (`?sim=1.5` sets the pace). It covers a deterioration, a new arrival, a discharge, bed moves, a partial reading, a late reading, an impossible value, a shared ID, an unregistered patient and an unknown message type. Demo mode never touches the saved copy.
-- **Locally, through the real polling path:** run `npm start`, open `http://localhost:8000/?poll=2`, then run `npm run simulate` in a second terminal. It writes the same script into `data/updates.json` one message at a time. `npm run simulate -- reset` empties the file.
+- **Anywhere, including the deployed site:** open `/?sim=1` (wall) or `/detail.html?sim=1` (detail). The page plays `data/sim_updates.json` on top of the snapshot, one message every 3 seconds (`?sim=1.5` sets the pace). It covers a deterioration, a new arrival, a discharge, bed moves, a partial reading, a late reading, an impossible value, a shared ID, an unregistered patient and an unknown message type. Demo mode never touches the saved copy.
+- **Locally, through the real polling path:** run `npm start`, open `http://localhost:8000/?poll=2` or `http://localhost:8000/detail.html?poll=2`, then run `npm run simulate` in a second terminal. It writes the same script into `data/updates.json` one message at a time. `npm run simulate -- reset` empties the file.
 
 ## Staying up during an outage
 
@@ -94,9 +101,9 @@ The board must keep working when the systems that feed it do not.
 - **Last-known-good copy.** After every successful ingest the store is saved in the browser (`localStorage`). On load the board draws from that copy first and then checks the sources, so a reload during an outage still shows patients.
 - **The page itself works offline.** `public/sw.js` caches the HTML, CSS and scripts (network first, cache as fallback). Data requests are deliberately not cached there, because a cached answer would look like a healthy source.
 - **Fetching is separate from display.** Each source is polled on its own, and a failure only changes that source's health. Failed checks back off (2x up to 2 minutes) and recover on their own.
-- **Source health is always shown** under the title: up, retrying or down per source, with the last successful check.
-- **Outages are loud.** After 3 failed checks an alert banner says which source is unreachable, for how long, how old the data on screen is and whether it came from the saved copy.
-- **Manual fallback.** Staff can load a snapshot or update file by hand. It goes through the same merge rules.
+- **Source health is always shown** on the detail view under the title: up, retrying or down per source, with the last successful check.
+- **Outages are loud.** After 3 failed checks, or when a request gets no answer for 15 seconds three times, the wall header turns red with "SOURCE OFFLINE", how long it has been and the time the data is from. The detail view shows an alert banner that also names the source and says whether the data came from the saved copy.
+- **Manual fallback.** Staff can load a snapshot or update file by hand on the detail view. It goes through the same merge rules.
 - **Nothing to show is said plainly.** With no saved copy and no reachable source the page shows the downtime message, keeps retrying and recovers by itself.
 
 ## How bad data is handled
@@ -127,13 +134,18 @@ Thresholds live at the top of `normalize.js` (`VITAL_SPECS`, `ALERT_THRESHOLDS`,
 
 ```
 public/               everything that is deployed
-  index.html
-  styles.css
-  sw.js               service worker that keeps the page available offline
-  src/normalize.js    data cleaning and flagging (pure, unit tested)
+  index.html          wall view
+  wall.css
+  src/wall.js         wall rendering and paging
+  src/wall-format.js  wall text helpers (pure, unit tested)
+  detail.html         detail view
+  detail.css
+  src/app.js          detail rendering and filters
+  sw.js               service worker that keeps both pages available offline
+  src/normalize.js    data cleaning and flagging, shared by both views (pure, unit tested)
   src/ingest.js       snapshot and update store, merge rules (pure, unit tested)
-  src/feed.js         polling with backoff, source health, demo player
-  src/app.js          rendering, filters, wiring of sources
+  src/feed.js         polling with backoff and timeout, source health, demo player
+  src/live.js         wiring shared by both views: sources, saved copy, demo mode
   data/               the snapshot, the update feed file and the demo script
 scripts/serve.js      zero-dependency local static server
 scripts/simulate.js   releases the demo script into the update feed file
