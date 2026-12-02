@@ -1,0 +1,11 @@
+# Render blueprint: a static site, no build step.
+services:
+  - type: web
+    name: er-status-board
+    runtime: static
+    buildCommand: ""
+    staticPublishPath: ./public
+    headers:
+      - path: /data/*
+        name: Cache-Control
+        value: no-store

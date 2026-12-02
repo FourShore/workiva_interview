@@ -1,0 +1,11 @@
+{
+  "name": "er-status-board",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Lightweight ER triage status board (no runtime dependencies)",
+  "scripts": {
+    "start": "node scripts/serve.js",
+    "test": "node --test"
+  }
+}
