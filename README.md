@@ -158,6 +158,7 @@ render.yaml           Render static site blueprint
 - There is no server. Updates are pulled by polling, the last-known-good copy lives in each browser rather than centrally, and two screens can differ for up to one polling interval. A small backend (or a Render web service) would add push updates, one shared cache and an audit trail.
 - The saved copy is patient data stored in the browser of whichever device opened the board. That needs a policy decision before real data is used (shared workstations, clearing on logout).
 - A reading with no ID match, a shared ID or a missing timestamp is flagged rather than resolved. The real fix is a stable patient identifier from the source system.
+- For the full list of steps to production with effort estimates, see `docs/production-readiness-roadmap.md`.
 - The feed format here is a proposal. The real source system will dictate its own, and an adapter would map it onto these messages.
 - Alert thresholds are adult values. Children only skip the heart-rate "watch" band. Age-banded ranges need clinical input.
 - Whether a hallway location can hold several patients, and what "waiting for bed" means for a patient who has a bed, are open questions for clinical staff. Both are flagged at a lower severity for now.
